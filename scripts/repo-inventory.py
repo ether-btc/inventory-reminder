@@ -210,16 +210,27 @@ def write_files(inv: dict) -> None:
     L.append("|---|---|---|---|---|")
     for e in online:
         clone = f"`git clone {e['url'].replace('https://', 'git@').replace('github.com/', 'github.com:')}`"
+        note = e["note"] or ""
+        # Render the archived flag: `gh search repos --archived` hides forked repos
+        # unless --include-forks=true, so the marker must be emitted for every
+        # archived repo the inventory knows about (live-archived incl. forks).
+        if e.get("archived"):
+            note = f"{note} archived" if note else "archived"
         L.append(f"| [{e['repo'].split('/')[1]}]({e['url']}) | {e['visibility'][:3]} | {e['pushed_at']} "
-                 f"| {clone} | {e['note'] or ''} |")
+                 f"| {clone} | {note} |")
     L.append("")
     L.append("## LOCAL — a clone exists on this host")
     L.append("")
     L.append("| repo | vis | last push | path(s) |")
     L.append("|---|---|---|---|")
     for e in loc:
+        paths = ', '.join('`~/'+p+'`' for p in e['local_paths'][:3])
+        # Same archived marker as the ONLINE-ONLY table: a local clone of an
+        # archived repo is still archived on GitHub.
+        if e.get("archived"):
+            paths = f"{paths} archived"
         L.append(f"| [{e['repo'].split('/')[1]}]({e['url']}) | {e['visibility'][:3]} | {e['pushed_at']} "
-                 f"| {', '.join('`~/'+p+'`' for p in e['local_paths'][:3])} |")
+                 f"| {paths} |")
     L.append("")
     L.append("## Foreign clones on this host (upstream projects, informational)")
     L.append("")
