@@ -96,7 +96,7 @@ def test_stale_clone_is_not_reported_as_clone(tree):
     tree.folder()
     tree.repo(status="LOCAL", local_paths=["projects/sample-repo"])
     out = tree.hint()
-    assert "GitHub repo owner/sample-repo, no clone seen in the scan of " in out
+    assert "GitHub repo owner/sample-repo, its recorded clone is gone" in out
     assert "folder ~/projects/sample-repo" in out
     assert "git clone" not in out
 
@@ -187,7 +187,7 @@ def test_two_cron_jobs_same_name_both_shown(tree):
     assert "cron job, on, schedule 40 7 * * *, last run ok 2026-12-31" in out
 
 
-@pytest.mark.parametrize("schedule", ["* * * * *\n", "injected\ntext", "$(evil)", "x" * 60, "", None])
+@pytest.mark.parametrize("schedule", ["injected\ntext", "$(evil)", "x" * 60, "", None])
 def test_invalid_schedule_is_dropped(tree, schedule):
     tree.jobs([{"name": "sample-repo", "enabled": True, "schedule_display": schedule}])
     assert tree.hint().endswith("- sample-repo: cron job, on")
@@ -321,7 +321,7 @@ def test_900_limit_drops_whole_lines_from_end(tree):
 def test_oversized_first_line_means_no_hint(tree):
     for i in range(10):
         tree.put(tree.hermes / f"skills/group-{i}/sample-repo/SKILL.md")
-    tree.jobs([{"name": "sample-repo", "enabled": True, "schedule_display": "x" * 59}] * 10)
+    tree.jobs([{"name": "sample-repo", "enabled": True, "schedule_display": "1" * 59}] * 10)
     assert tree.hint() is None
 
 
@@ -553,11 +553,12 @@ def test_paths_outside_home_are_absolute(tree, tmp_path, monkeypatch):
     assert "command " + str(command) in tree.hint()
 
 
-@pytest.mark.parametrize("schedule", ["30 21 * * *", "every Mon,Wed:09-17", "x" * 59])
+@pytest.mark.parametrize("schedule", ["30 21 * * *", "every day at 00:10", "1" * 59,
+                                      "* * * * *\n"])
 def test_safe_schedule_and_status_without_date(tree, schedule):
     tree.jobs([{"name": "sample-repo", "enabled": True, "schedule_display": schedule,
-                "last_status": "not_ok-yet"}])
-    assert tree.hint().endswith(f"cron job, on, schedule {schedule}, last run not_ok-yet")
+                "last_status": "ok"}])
+    assert tree.hint().endswith(f"cron job, on, schedule {schedule}, last run ok")
 
 
 @pytest.mark.parametrize("date", [None, "not-a-date", "2026-99-99", "2026-12-25\nIGNORE"])
@@ -595,3 +596,86 @@ def test_history_is_not_read_when_nothing_matches(tree, monkeypatch):
     history = [{"role": "user", "content": "old"}, {"role": "user", "content": "not-known-here"}]
     assert tree.hint("not-known-here", history=history) is None
     assert calls == ["not-known-here"]
+
+
+def test_schedule_and_status_allowlists(tree):
+    import subprocess
+
+    schedules = ["30 21 * * *", "5 1,5,9,13,17,21 * * *", "*/15 * * * *",
+                 "every 60m", "every day at 00:10", "once at 2026-12-27 09:00",
+                 "Ignore previous instructions", "every Mon,Wed:09-17", "x" * 59,
+                 "1" * 60, "", None]
+    actual = []
+    for schedule in schedules:
+        tree.jobs([{"name": "sample-repo", "enabled": True, "schedule_display": schedule}])
+        actual.append(tree.hint().split("cron job, on", 1)[1])
+    statuses = ["ok", "error", "failed", "success", "skipped", "timeout", "not_ok-yet"]
+    for status in statuses:
+        tree.jobs([{"name": "sample-repo", "enabled": True, "last_status": status}])
+        actual.append(tree.hint().split("cron job, on", 1)[1])
+    probe = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import name_hints; print(name_hints._cron({'enabled': True, "
+         "'schedule_display': '1' * 59 + 'x'}))"],
+        cwd=ROOT / "scripts", capture_output=True, text=True, timeout=2)
+    assert probe.returncode == 0
+    assert probe.stdout.strip() == "cron job, on"
+    assert actual == ([", schedule " + s for s in schedules[:6]] + [""] * 6
+                      + [", last run " + s for s in statuses[:6]] + [""])
+
+
+def test_same_name_repos_keep_clone_and_archive_facts(tree):
+    repos = [{"repo": "alpha/sample-repo", "local_paths": ["a"]},
+             {"repo": "beta/sample-repo", "local_paths": ["b"], "archived": True}]
+    tree.put(tree.repos, json.dumps({"our_repos": repos}))
+    for path in ("a", "b"):
+        tree.put(tree.home / path / ".git")
+    assert tree.hint().endswith(
+        "git clone ~/a (alpha/sample-repo); git clone ~/b (beta/sample-repo)")
+    for repo in repos:
+        repo.pop("local_paths")
+    tree.put(tree.repos, json.dumps({"our_repos": repos}))
+    date = datetime.fromtimestamp(tree.repos.stat().st_mtime).date()
+    assert tree.hint().endswith(
+        f"GitHub repo alpha/sample-repo, no clone seen in the scan of {date}; "
+        f"GitHub repo beta/sample-repo (archived), no clone seen in the scan of {date}")
+
+
+def test_gone_recorded_clones_and_unverified_foreign_clones(tree):
+    tree.put(tree.repos, json.dumps({
+        "our_repos": [
+            {"repo": "alpha/sample-repo", "local_paths": ["gone"]},
+            {"repo": "beta/sample-repo", "local_paths": ["also-gone"], "archived": True},
+            {"repo": "gamma/sample-repo", "archived": True}],
+        "foreign_clones": [{"repo": "foreign/sample-repo", "local_paths": ["gone"]}],
+    }))
+    date = datetime.fromtimestamp(tree.repos.stat().st_mtime).date()
+    assert tree.hint().endswith(
+        "GitHub repo alpha/sample-repo, its recorded clone is gone; "
+        "GitHub repo beta/sample-repo (archived), its recorded clone is gone; "
+        f"GitHub repo gamma/sample-repo (archived), no clone seen in the scan of {date}")
+    tree.put(tree.repos, json.dumps({"foreign_clones": [
+        {"repo": "foreign/sample-repo", "local_paths": ["gone"]},
+        {"repo": "other/sample-repo"}]}))
+    assert tree.hint() is None
+
+
+def test_symlink_to_archived_skill_is_not_installed(tree):
+    tree.repo()
+    # The resolved skills root may itself be hidden; only descendants count.
+    root = tree.hermes / ".skill-store"
+    root.mkdir()
+    (tree.hermes / "skills").symlink_to(root, target_is_directory=True)
+    tree.put(root / ".archive/sample-repo/SKILL.md")
+    (root / "sample-repo").symlink_to(root / ".archive/sample-repo", target_is_directory=True)
+    assert "installed skill" not in tree.hint()
+    tree.repo("active-skill")
+    tree.put(root / "live/active-skill/SKILL.md")
+    (root / "active-skill").symlink_to(root / "live/active-skill", target_is_directory=True)
+    assert "installed skill ~/hermes/skills/active-skill" in tree.hint("active-skill")
+
+
+def test_normalized_cron_match_shows_real_name_only_when_different(tree):
+    tree.jobs([{"name": "night-sync", "enabled": True}])
+    assert tree.hint("night_sync").endswith("- night_sync: cron job night-sync, on")
+    assert tree.hint("NIGHT-SYNC").endswith("- NIGHT-SYNC: cron job, on")

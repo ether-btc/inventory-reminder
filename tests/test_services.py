@@ -136,7 +136,7 @@ def test_drift_uses_scope_and_accepts_legacy_snapshot(fake_run, tmp_path, monkey
     fake_run(system=(0, SYSTEM))
     assert sysinv.cmd_check(_inventory(sysinv.scan_services())) == 1
     output = capsys.readouterr().out
-    assert "NEW-SERVICE: user:hermes.service" in output
+    assert "NEW-SERVICE: user:hermes.service" not in output
     assert "GONE-SERVICE: system:hermes.service" in output
 
 
@@ -176,3 +176,44 @@ def test_legacy_summary_and_unavailable_summary(monkeypatch, capsys):
         monkeypatch.setattr(plugin, "load_inventory", lambda: inv)
         assert plugin._summary_impl() == summary
         assert expected in summary
+
+
+def test_drift_compares_user_scope_only_between_successful_user_scans(tmp_path, monkeypatch, capsys):
+    def services(user_total=True, error=None, changed=False):
+        result = {"available": True, "count": 2, "running_total": 1,
+                  "services": [{"name": "new.service" if changed else "old.service"},
+                               {"name": "user-new.service" if changed else "user-old.service",
+                                "scope": "user"}]}
+        if user_total:
+            result["user_running_total"] = 1
+        if error:
+            result["user_scope_error"] = error
+        return result
+
+    path = tmp_path / "inventory.json"
+    monkeypatch.setattr(sysinv, "OUT_JSON", path)
+    for old_user, new_user, old_error, new_error in [
+        (False, True, None, None), (True, False, None, None),
+        (True, True, "failed", None), (True, True, None, "failed"),
+        (True, True, None, None),
+    ]:
+        path.write_text(json.dumps(_inventory(services(old_user, old_error))))
+        assert sysinv.cmd_check(_inventory(services(new_user, new_error, changed=True))) == 1
+        output = capsys.readouterr().out
+        assert "NEW-SERVICE: system:new.service" in output
+        assert "GONE-SERVICE: system:old.service" in output
+        compare_user = old_user and new_user and not old_error and not new_error
+        assert ("NEW-SERVICE: user:user-new.service" in output) == compare_user
+        assert ("GONE-SERVICE: user:user-old.service" in output) == compare_user
+
+
+def test_failed_user_scope_is_explicit_in_both_summaries(monkeypatch, capsys):
+    for available in (True, False):
+        inv = _inventory({"available": available, "count": 1, "running_total": 2,
+                          "user_running_total": 0, "user_scope_error": "No user manager"})
+        assert sysinv.cmd_summary(inv) == 0
+        summary = capsys.readouterr().out.strip()
+        monkeypatch.setattr(plugin, "load_inventory", lambda: inv)
+        assert plugin._summary_impl() == summary
+        expected = "services 1/2" if available else "services N/A"
+        assert summary.endswith(expected + " (user scope N/A)")

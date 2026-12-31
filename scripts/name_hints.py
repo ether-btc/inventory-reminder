@@ -76,11 +76,30 @@ def _display(path, home):
 
 
 def _matches(full, entries):
-    return not full or any(kind == "repo" and value["repo"].lower() == full.lower()
+    return not full or any(kind in ("repo", "foreign repo") and value["repo"].lower() == full.lower()
                            for kind, value in entries)
 
 
-def _cron(job):
+def _schedule_safe(value):
+    if not isinstance(value, str) or not 0 < len(value) < 60:
+        return False
+    # Track reachable token ends, avoiding backtracking over overlapping numbers.
+    ends = {0}
+    for start in range(len(value)):
+        if start not in ends:
+            continue
+        word = re.match(r"(?:every|once|day|at|in)\b|\s", value[start:])
+        if word:
+            ends.add(start + word.end())
+        for pattern in (r"[0-9][0-9:-]*[smhd]?", r"[0-9*/,-]+"):
+            number = re.match(pattern, value[start:])
+            if number:
+                # Every nonempty prefix of either numeric token is also valid.
+                ends.update(range(start + 1, start + number.end() + 1))
+    return len(value) in ends
+
+
+def _cron(job, name=None):
     if job.get("enabled") is False:
         date = _date(job.get("paused_at"))
         fact = "cron job, paused since " + date if date else "cron job, off"
@@ -88,10 +107,12 @@ def _cron(job):
         fact = "cron job, on"
     else:
         return None
+    if name is not None and job["name"].lower() != name.lower():
+        fact = fact.replace("cron job", "cron job " + job["name"], 1)
     schedule, status = job.get("schedule_display"), job.get("last_status")
-    if _safe(schedule, r"[A-Za-z0-9 */,:-]+") and len(schedule) < 60:
+    if _schedule_safe(schedule):
         fact += ", schedule " + schedule
-    if _safe(status, r"[a-z_-]+"):
+    if status in ("ok", "error", "failed", "success", "skipped", "timeout"):
         fact += ", last run " + status
         if _date(job.get("last_run_at")):
             fact += " " + _date(job["last_run_at"])
@@ -111,34 +132,45 @@ def _line(norm, name, entries, hermes, home, repos_json):
     for prefix in ("", "*/", "*/*/"):
         for path in _folders(hermes / "skills", prefix + pattern):
             archived = any(part.startswith(".") for part in path.relative_to(hermes / "skills").parts)
+            resolved, base = path.resolve(), (hermes / "skills").resolve()
+            if resolved.is_relative_to(base):
+                archived |= any(part.startswith(".") for part in resolved.relative_to(base).parts)
             if not archived and (path / "SKILL.md").is_file():
                 add_path("installed skill", path)
     for path in _folders(hermes / "profiles", pattern):
         add_path("bot profile", path)
-    repos = [value for kind, value in entries if kind == "repo"]
-    clones = []
-    for repo in repos:
+    repos = [(kind, value) for kind, value in entries if kind in ("repo", "foreign repo")]
+    clones = {}
+    for kind, repo in repos:
         local_paths = repo.get("local_paths", [])
         for relative in local_paths if isinstance(local_paths, list) else []:
             if not _safe(relative) or Path(relative).is_absolute() or ".." in relative:
                 continue
             path = home / relative
-            if _safe(str(path)) and path not in clones and (path / ".git").exists():
-                clones.append(path)
-    label = ", ".join(dict.fromkeys(repo["repo"] for repo in repos))
-    for i, path in enumerate(clones[:3]):
-        add_path("git clone", path, f" ({label})" if i == 0 else "")
+            if _safe(str(path)) and (path / ".git").exists():
+                owners = clones.setdefault(path, [])
+                if repo["repo"] not in owners:
+                    owners.append(repo["repo"])
+    for path, owners in list(clones.items())[:3]:
+        add_path("git clone", path, f" ({', '.join(owners)})")
     if len(clones) > 3:
         facts.append(f"and {len(clones) - 3} more")
     if repos and not clones:
-        archived = " (archived)" if any(r.get("archived") is True for r in repos) else ""
-        date = datetime.fromtimestamp(repos_json.stat().st_mtime).date()
-        facts.append(f"GitHub repo {label}{archived}, no clone seen in the scan of {date}")
+        for kind, repo in repos:
+            if kind == "foreign repo":
+                continue
+            archived = " (archived)" if repo.get("archived") is True else ""
+            if repo.get("local_paths"):
+                detail = "its recorded clone is gone"
+            else:
+                date = datetime.fromtimestamp(repos_json.stat().st_mtime).date()
+                detail = f"no clone seen in the scan of {date}"
+            facts.append(f"GitHub repo {repo['repo']}{archived}, {detail}")
     for kind, value in entries:
         if kind in ("folder", "plugin folder") and value not in paths:
             add_path(kind, value)
         elif kind == "cron":
-            fact = _cron(value)
+            fact = _cron(value, name)
             if fact:
                 facts.append(fact)
     command = shutil.which(name)
@@ -169,7 +201,7 @@ def build_hint(user_message, conversation_history, hermes_home, home, repos_json
                 if _safe(full, r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+"):
                     owner, name = full.split("/")
                     if owner != name:
-                        remember(name, "repo", repo)
+                        remember(name, "repo" if key == "our_repos" else "foreign repo", repo)
         for base, kind in ((home / "projects", "folder"), (hermes / "projects", "folder"),
                            (hermes / "plugins", "plugin folder")):
             for path in _folders(base):

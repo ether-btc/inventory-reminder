@@ -1241,8 +1241,12 @@ def cmd_check(inv: dict) -> int:
     # services
     o, n = old.get("services", {}), inv["services"]
     if o.get("available") and n.get("available"):
-        old_services = [f"{u.get('scope', 'system')}:{u['name']}" for u in o.get("services", [])]
-        new_services = [f"{u.get('scope', 'system')}:{u['name']}" for u in n.get("services", [])]
+        compare_user = all("user_running_total" in data and not data.get("user_scope_error")
+                           for data in (o, n))
+        old_services = [f"{u.get('scope', 'system')}:{u['name']}" for u in o.get("services", [])
+                        if compare_user or u.get("scope", "system") != "user"]
+        new_services = [f"{u.get('scope', 'system')}:{u['name']}" for u in n.get("services", [])
+                        if compare_user or u.get("scope", "system") != "user"]
         diff_sets("SERVICE", old_services, new_services)
 
     # apps — count + key package versions
@@ -1318,6 +1322,8 @@ def cmd_summary(inv: dict) -> int:
         parts.append(f"services {sv['count']}/{sv.get('running_total', 0) + sv.get('user_running_total', 0)}")
     else:
         parts.append("services N/A")
+    if sv.get("user_scope_error"):
+        parts[-1] += " (user scope N/A)"
     stamp = inv.get("generated_at", "?")[:16].replace("T", " ")
     print(f"INVENTORY {stamp} | " + " | ".join(parts))
     return 0

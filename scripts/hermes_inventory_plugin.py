@@ -342,6 +342,8 @@ def _summary_impl() -> str:
         parts.append(f"services {sv['count']}/{sv.get('running_total', 0) + sv.get('user_running_total', 0)}")
     else:
         parts.append("services N/A")
+    if sv.get("user_scope_error"):
+        parts[-1] += " (user scope N/A)"
     stamp = inv.get("generated_at", "?")[:16].replace("T", " ")
     return f"INVENTORY {stamp} | " + " | ".join(parts)
 
