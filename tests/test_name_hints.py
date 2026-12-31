@@ -311,9 +311,17 @@ def test_long_earlier_api_content_with_hint_at_end_still_counts(tree):
 
 def test_earlier_list_content_whose_last_text_part_is_the_hint(tree):
     tree.repo()
-    content = [{"type": "text", "text": "sample-repo"},
+    content = [{"type": "text", "text": "look at this image"},
                {"type": "text", "text": HEADER + "\n- sample-repo: GitHub repo owner/sample-repo"}]
     assert tree.hint(history=[{"role": "user", "content": content},
+                              {"role": "user", "content": "sample-repo"}]) is None
+
+
+def test_hint_stored_inside_plain_text_after_a_reload_counts(tree):
+    """Multi-part messages come back from the database as one string without api_content."""
+    tree.repo()
+    text = "look at this image\n" + HEADER + "\n- sample-repo: GitHub repo owner/sample-repo"
+    assert tree.hint(history=[{"role": "user", "content": text},
                               {"role": "user", "content": "sample-repo"}]) is None
 
 

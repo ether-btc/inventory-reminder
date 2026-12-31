@@ -21,16 +21,14 @@ def _norm(name):
 
 
 def _shown(item):
-    """Names whose hint line Hermes really sent with an earlier user message."""
-    api_content = item.get("api_content")
-    if isinstance(api_content, str):
-        text = api_content
-    else:
-        content = item.get("content")
-        if not isinstance(content, list):
-            return set()  # plain str content without api_content shows nothing
-        text = "".join(p["text"] for p in content
-                       if isinstance(p, dict) and isinstance(p.get("text"), str))
+    """Names whose hint line is already in the text the model sees for this message."""
+    text = item.get("api_content")
+    if not isinstance(text, str):
+        text = item.get("content")
+    if isinstance(text, list):
+        text = "\n".join(p["text"] for p in text if isinstance(p, dict) and isinstance(p.get("text"), str))
+    if not isinstance(text, str):
+        return set()
     names = set()
     # The hint sits at the end, so the text is read whole, never truncated.
     for header in re.finditer(re.escape(_HEADER), text):

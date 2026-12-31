@@ -137,6 +137,7 @@ message names a known repo, project folder, plugin or cron job. The hint lists
 its locations and state, including matching installed skills, bot profiles and
 commands. It is not a complete list of what is on the host. A name is skipped once
 its hint has been shown in the conversation, and cron-triggered calls get no hints.
+With the Codex app server, Hermes does not record what was sent, so a hint can repeat.
 
 Name hints are off by default. To enable them, set
 `plugins.entries.inventory-reminder.settings.name_hints: true` in the Hermes config:
