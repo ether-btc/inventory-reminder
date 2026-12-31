@@ -25,7 +25,7 @@ Categories, each from its own source of truth:
   profiles  ~/.hermes/profiles/*: per-profile skill/cron/plugin counts
   apps      `pip list` inside the hermes venv
   models    *.gguf under the llama-cpp + mnemosyne model dirs
-  services  `systemctl list-units --type=service --state=running`, filtered
+  services  `systemctl list-units ...` (system + user scope), filtered
 
 A section whose source is unavailable is reported as UNAVAILABLE with the
 reason — never silently omitted, so "missing from the file" always means
@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -780,26 +781,70 @@ def scan_models() -> dict:
 
 
 # --------------------------------------------------------------------------
-# services — running systemd services, hermes-related only
+# services — running systemd services (system + user scope), hermes-related only
 # --------------------------------------------------------------------------
 def scan_services() -> dict:
-    rc, out = run(["systemctl", "list-units", "--type=service", "--state=running",
-                   "--no-legend", "--plain"], timeout=60)
-    if rc != 0:
-        return unavailable(f"`systemctl list-units` exited {rc}: {out.strip()[:200]}")
-    all_units: list[dict] = []
-    for line in strip_ansi(out).splitlines():
-        f = line.split(None, 4)
-        if len(f) < 5:
-            continue
-        all_units.append({"name": f[0], "load": f[1], "active": f[2],
-                          "sub": f[3], "description": f[4].strip()})
-    hers = [u for u in all_units
-            if any(h in u["name"].lower() or h in u["description"].lower()
-                   for h in SERVICE_HINTS)]
+    def _parse_units(out: str, scope: str) -> list[dict]:
+        units: list[dict] = []
+        for line in strip_ansi(out).splitlines():
+            f = line.split(None, 4)
+            if len(f) < 5:
+                continue
+            units.append({"name": f[0], "load": f[1], "active": f[2],
+                          "sub": f[3], "description": f[4].strip(), "scope": scope})
+        return units
+
+    def _filter_hers(units: list[dict]) -> list[dict]:
+        return [u for u in units
+                if any(h in u["name"].lower() or h in u["description"].lower()
+                       for h in SERVICE_HINTS)]
+
+    # System scope (unchanged behavior, now scope-tagged)
+    rc_sys, out_sys = run(["systemctl", "list-units", "--type=service", "--state=running",
+                           "--no-legend", "--plain"], timeout=60)
+    if rc_sys != 0:
+        return unavailable(f"`systemctl list-units` exited {rc_sys}: {out_sys.strip()[:200]}")
+    sys_all = _parse_units(out_sys, "system")
+    sys_hers = _filter_hers(sys_all)
+
+    # User scope: session-bus env vars first, single-token --machine=<user>@ fallback
+    uid = os.getuid()
+    extra_env = {
+        "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+        "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus",
+    }
+    rc_user, out_user = run(["systemctl", "--user", "list-units", "--type=service",
+                             "--state=running", "--no-legend", "--plain"],
+                            timeout=60, extra_env=extra_env)
+    if rc_user != 0:
+        try:
+            user = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            user = str(uid)
+        rc_user2, out_user2 = run(["systemctl", "--user", f"--machine={user}@", "list-units",
+                                   "--type=service", "--state=running", "--no-legend", "--plain"],
+                                  timeout=60)
+        if rc_user2 != 0:
+            reason1 = out_user.strip()[:160] or f"rc={rc_user}"
+            reason2 = out_user2.strip()[:160] or f"rc={rc_user2}"
+            return {
+                "available": True,
+                "running_total": len(sys_all),
+                "user_running_total": 0,
+                "user_scope_error": f"env: {reason1} | machine: {reason2}",
+                "count": len(sys_hers),
+                "services": sys_hers,
+            }
+        rc_user, out_user = rc_user2, out_user2
+
+    user_all = _parse_units(out_user, "user")
+    user_hers = _filter_hers(user_all)
+    hers = sys_hers + user_hers
     return {
         "available": True,
-        "running_total": len(all_units),
+        "running_total": len(sys_all),
+        "user_running_total": len(user_all),
+        "user_scope_error": None,
         "count": len(hers),
         "services": hers,
     }
@@ -1087,17 +1132,23 @@ def write_files(inv: dict) -> None:
             L.append(f"| `{mo['name']}` | {mo['size']} | `{mo['path']}` |")
 
     # ---- services
-    L += _sec("Services", "Running systemd units filtered to hermes-related names "
+    L += _sec("Services", "Running systemd units (system + user scope) filtered to hermes-related names "
                           f"({', '.join(SERVICE_HINTS[:6])}, …).")
     if not sv.get("available"):
         L.append(f"UNAVAILABLE — {sv['error']}")
     else:
-        L.append(f"**{sv['count']} of {sv['running_total']} running services** match.")
+        system_total = sv.get("running_total", 0)
+        user_total = sv.get("user_running_total", 0)
+        L.append(f"**{sv['count']} of {system_total + user_total} running services (system+user)** match.")
         L.append("")
-        L.append("| unit | active | description |")
-        L.append("|---|---|---|")
+        L.append("| unit | scope | active | description |")
+        L.append("|---|---|---|---|")
         for u in sv["services"]:
-            L.append(f"| `{u['name']}` | {u['active']}/{u['sub']} | {u['description']} |")
+            scope = u.get("scope", "system")
+            L.append(f"| `{u['name']}` | {scope} | {u['active']}/{u['sub']} | {u['description']} |")
+        if sv.get("user_scope_error"):
+            L.append("")
+            L.append(f"_User-scope scan unavailable: {sv['user_scope_error']}_")
         if not sv["services"]:
             L.append("")
             L.append("_No hermes-related units are running — check whether that is expected._")
@@ -1190,8 +1241,9 @@ def cmd_check(inv: dict) -> int:
     # services
     o, n = old.get("services", {}), inv["services"]
     if o.get("available") and n.get("available"):
-        diff_sets("SERVICE", [u["name"] for u in o.get("services", [])],
-                  [u["name"] for u in n.get("services", [])])
+        old_services = [f"{u.get('scope', 'system')}:{u['name']}" for u in o.get("services", [])]
+        new_services = [f"{u.get('scope', 'system')}:{u['name']}" for u in n.get("services", [])]
+        diff_sets("SERVICE", old_services, new_services)
 
     # apps — count + key package versions
     o, n = old.get("apps", {}), inv["apps"]
@@ -1263,7 +1315,7 @@ def cmd_summary(inv: dict) -> int:
     else:
         parts.append("models N/A")
     if sv.get("available"):
-        parts.append(f"services {sv['count']}/{sv['running_total']}")
+        parts.append(f"services {sv['count']}/{sv.get('running_total', 0) + sv.get('user_running_total', 0)}")
     else:
         parts.append("services N/A")
     stamp = inv.get("generated_at", "?")[:16].replace("T", " ")

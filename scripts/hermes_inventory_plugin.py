@@ -339,7 +339,7 @@ def _summary_impl() -> str:
     else:
         parts.append("models N/A")
     if sv.get("available"):
-        parts.append(f"services {sv['count']}/{sv['running_total']}")
+        parts.append(f"services {sv['count']}/{sv.get('running_total', 0) + sv.get('user_running_total', 0)}")
     else:
         parts.append("services N/A")
     stamp = inv.get("generated_at", "?")[:16].replace("T", " ")
