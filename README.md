@@ -135,8 +135,8 @@ check → summary), which you schedule with `setup-host.sh`. See
 The plugin can add a short host-inventory hint before a model call when a user
 message names a known repo, project folder, plugin or cron job. The hint lists
 its locations and state, including matching installed skills, bot profiles and
-commands. It is not a complete list of what is on the host. Repeated names in
-earlier user messages are skipped, and cron-triggered calls get no hints.
+commands. It is not a complete list of what is on the host. A name is skipped once
+its hint has been shown in the conversation, and cron-triggered calls get no hints.
 
 Name hints are off by default. To enable them, set
 `plugins.entries.inventory-reminder.settings.name_hints: true` in the Hermes config:

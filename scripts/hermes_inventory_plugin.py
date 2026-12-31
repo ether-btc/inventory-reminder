@@ -13,6 +13,7 @@ Reads inventory.json (cached) — no live rescans per turn. Stdlib only.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -435,7 +436,13 @@ def register(ctx) -> None:
                 )
                 if text:
                     return {"context": text}
-            except Exception:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001
+                frame = exc.__traceback__
+                while frame.tb_next:
+                    frame = frame.tb_next
+                # Type and line only: never the exception text, never user text.
+                logging.getLogger(__name__).warning(
+                    "name hint hook failed: %s at line %s", type(exc).__name__, frame.tb_lineno)
                 return None
             return None
 

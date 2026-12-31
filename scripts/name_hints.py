@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 from datetime import datetime
@@ -12,10 +13,36 @@ _WORD = r"[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]"
 _TOKEN = re.compile(_WORD)
 _PAIR = re.compile(r"(?<![A-Za-z0-9._-])([A-Za-z0-9][A-Za-z0-9._-]*)/(" + _WORD + ")")
 _PATH_CHAR = r"A-Za-z0-9/._~\\-"
+_HINT_LINE = re.compile(r"- (" + _WORD + r"): ")
 
 
 def _norm(name):
     return name.lower().replace("_", "-")
+
+
+def _shown(item):
+    """Names whose hint line Hermes really sent with an earlier user message."""
+    api_content = item.get("api_content")
+    if isinstance(api_content, str):
+        text = api_content
+    else:
+        content = item.get("content")
+        if not isinstance(content, list):
+            return set()  # plain str content without api_content shows nothing
+        text = "".join(p["text"] for p in content
+                       if isinstance(p, dict) and isinstance(p.get("text"), str))
+    names = set()
+    # The hint sits at the end, so the text is read whole, never truncated.
+    for header in re.finditer(re.escape(_HEADER), text):
+        lines = text[header.end():].split("\n")
+        if lines[0]:  # the header line itself must end here
+            continue
+        for line in lines[1:]:
+            hit = _HINT_LINE.match(line)
+            if not hit:  # stop at the first line that is not a hint line
+                break
+            names.add(_norm(hit[1]))
+    return names
 
 
 def _safe(value, pattern=r"[A-Za-z0-9._/-]+"):
@@ -216,8 +243,9 @@ def build_hint(user_message, conversation_history, hermes_home, home, repos_json
                 remember(job["name"], "cron", job)
         if not any(norm in known for norm, _, _ in candidates):
             return None
-        seen = {norm for item in users[:-1] for norm, _, full in _candidates(_text(item.get("content")))
-                if _matches(full, known.get(norm, []))}
+        seen = set()
+        for item in users[:-1]:
+            seen |= _shown(item)
         result, count = _HEADER, 0
         for norm, name, full in candidates:
             entries = known.get(norm, [])
@@ -236,5 +264,11 @@ def build_hint(user_message, conversation_history, hermes_home, home, repos_json
             if count == 4:
                 break
         return result if count else None
-    except Exception:
+    except Exception as exc:  # noqa: BLE001 - a hint must never break a turn
+        frame = exc.__traceback__
+        while frame.tb_next:
+            frame = frame.tb_next
+        # Type and line only: never the exception text, never user text.
+        logging.getLogger(__name__).warning(
+            "name hint failed: %s at line %s", type(exc).__name__, frame.tb_lineno)
         return None
