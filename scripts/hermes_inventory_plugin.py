@@ -405,6 +405,40 @@ def register(ctx) -> None:
     # Register the CLI subcommand: `hermes inventory where <term> [--json]`
     # Exposed via the two tools above; see README for CLI usage.
 
+    # Name hints hook (opt-in, default OFF). Read separately: the config loop
+    # above drops False and must not store this key.
+    try:
+        _nh = ctx.get_config("name_hints", None)
+    except Exception:  # noqa: BLE001
+        _nh = None
+    _name_hints_on = _nh is True or (
+        isinstance(_nh, str) and _nh.lower() in ("1", "true", "yes", "on")
+    )
+    if _name_hints_on:
+        try:
+            from .name_hints import build_hint as _build_name_hint
+        except ImportError:
+            from name_hints import build_hint as _build_name_hint
+
+        def _name_hint_hook(**kwargs):
+            try:
+                if kwargs.get("platform") == "cron":
+                    return None
+                text = _build_name_hint(
+                    kwargs.get("user_message"),
+                    kwargs.get("conversation_history"),
+                    _hermes_home(),
+                    Path.home(),
+                    _hermes_home() / "repos.json",
+                )
+                if text:
+                    return {"context": text}
+            except Exception:  # noqa: BLE001
+                return None
+            return None
+
+        ctx.register_hook("pre_llm_call", _name_hint_hook)
+
     # Session-start digest (opt-in): env var (backward compat) or plugin config
     digest_on = False
     for key in ("inventory_digest", "HERMES_INVENTORY_DIGEST", "digest"):

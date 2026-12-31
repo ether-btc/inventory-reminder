@@ -22,11 +22,11 @@ jobs:
           python scripts/system-inventory.py --check
       - name: Lint (syntax + stdlib-only via AST)
         run: |
-          python -m py_compile scripts/system-inventory.py scripts/repo-inventory.py
+          python -m py_compile scripts/system-inventory.py scripts/repo-inventory.py scripts/name_hints.py
           python - <<'EOF'
           import ast, sys
           stdlib = set(sys.stdlib_module_names)
-          for f in ("scripts/system-inventory.py", "scripts/repo-inventory.py"):
+          for f in ("scripts/system-inventory.py", "scripts/repo-inventory.py", "scripts/name_hints.py"):
               tree = ast.parse(open(f).read())
               for node in ast.walk(tree):
                   if isinstance(node, ast.Import):
