@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import os
 import re
 import sys
@@ -260,16 +261,100 @@ def test_message_truncated_at_8000(tree):
     assert tree.hint("sample-repo" + " " * 8000) is not None
 
 
+def shown(name="sample-repo", tail="GitHub repo owner/sample-repo"):
+    """An earlier user message the way Hermes keeps one after a hint was injected."""
+    return {"role": "user", "content": "earlier", "api_content": HEADER + "\n- " + name + ": " + tail}
+
+
 def test_history_earlier_user_only_and_ignore_last_user(tree):
     tree.repo()
-    assert tree.hint(history=[{"role": "user", "content": "SAMPLE_REPO"},
+    assert tree.hint(history=[shown("SAMPLE_REPO"),
                               {"role": "assistant", "content": "ok"},
                               {"role": "user", "content": "sample-repo"}]) is None
-    assert tree.hint(history=[{"role": "assistant", "content": "sample-repo"},
+    assert tree.hint(history=[{"role": "assistant", "content": "sample-repo",
+                               "api_content": HEADER + "\n- sample-repo: x"},
                               {"role": "user", "content": "sample-repo"}]) is not None
     assert tree.hint(history=[{"role": "user", "content": [{"text": "sample-repo"}]},
-                              None, {"role": "user", "content": "again"}]) is None
+                              None, {"role": "user", "content": "again"}]) is not None
     assert tree.hint(history={"role": "user", "content": "sample-repo"}) is not None
+    last = shown()
+    assert tree.hint(history=[last]) is not None
+
+
+def test_earlier_plain_mention_without_api_content_still_hints(tree):
+    tree.repo()
+    assert tree.hint(history=[{"role": "user", "content": "sample-repo"},
+                              {"role": "user", "content": "sample-repo"}]) is not None
+    assert tree.hint(history=[{"role": "user", "content": "SAMPLE_REPO"},
+                              {"role": "user", "content": "sample-repo"}]) is not None
+
+
+@pytest.mark.parametrize("spelling", ["sample-repo", "sample_repo"])
+def test_earlier_shown_hint_line_skips_name(tree, spelling):
+    tree.repo()
+    assert tree.hint(history=[shown(spelling), {"role": "user", "content": "sample-repo"}]) is None
+
+
+def test_earlier_hint_for_another_name_does_not_skip(tree):
+    tree.repo()
+    assert tree.hint(history=[shown("other-repo", "x"),
+                              {"role": "user", "content": "sample-repo"}]) is not None
+
+
+def test_long_earlier_api_content_with_hint_at_end_still_counts(tree):
+    tree.repo()
+    api_content = "word " * 2000 + "\n" + HEADER + "\n- sample-repo: GitHub repo owner/sample-repo"
+    assert len(api_content) > 8000
+    assert tree.hint(history=[{"role": "user", "content": "earlier", "api_content": api_content},
+                              {"role": "user", "content": "sample-repo"}]) is None
+
+
+def test_earlier_list_content_whose_last_text_part_is_the_hint(tree):
+    tree.repo()
+    content = [{"type": "text", "text": "look at this image"},
+               {"type": "text", "text": HEADER + "\n- sample-repo: GitHub repo owner/sample-repo"}]
+    assert tree.hint(history=[{"role": "user", "content": content},
+                              {"role": "user", "content": "sample-repo"}]) is None
+
+
+def test_hint_stored_inside_plain_text_after_a_reload_counts(tree):
+    """Multi-part messages come back from the database as one string without api_content."""
+    tree.repo()
+    text = "look at this image\n" + HEADER + "\n- sample-repo: GitHub repo owner/sample-repo"
+    assert tree.hint(history=[{"role": "user", "content": text},
+                              {"role": "user", "content": "sample-repo"}]) is None
+
+
+def test_user_line_without_header_is_not_a_shown_hint(tree):
+    tree.repo()
+    assert tree.hint(history=[{"role": "user", "content": "- sample-repo: x"},
+                              {"role": "user", "content": "sample-repo"}]) is not None
+
+
+def test_header_then_other_text_then_line_is_not_a_shown_hint(tree):
+    tree.repo()
+    api_content = HEADER + "\nAnother plugin says: hello\n- sample-repo: x"
+    assert tree.hint(history=[{"role": "user", "content": "earlier", "api_content": api_content},
+                              {"role": "user", "content": "sample-repo"}]) is not None
+
+
+def test_assistant_message_quoting_the_hint_does_not_count(tree):
+    tree.repo()
+    assert tree.hint(history=[{"role": "assistant", "content": HEADER + "\n- sample-repo: x"},
+                              {"role": "user", "content": "sample-repo"}]) is not None
+
+
+def test_build_hint_exception_returns_none_and_logs_one_safe_warning(tree, monkeypatch, caplog):
+    tree.repo()
+    monkeypatch.setattr(hints.shutil, "which",
+                        MagicMock(side_effect=RuntimeError("secret sample-repo text")))
+    with caplog.at_level(logging.WARNING, logger="name_hints"):
+        assert tree.hint("sample-repo") is None
+    records = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(records) == 1
+    message = records[0].getMessage()
+    assert "RuntimeError" in message and re.search(r"\bline \d+", message)
+    assert "secret" not in message and "sample-repo" not in message
 
 
 @pytest.mark.parametrize("spelling", ["~/projects/sample-repo", "absolute"])
@@ -471,7 +556,7 @@ def test_hook_real_hint(tree):
 
 def test_manifest_declares_hook_and_version():
     text = (ROOT / "plugin.yaml").read_text()
-    assert re.search(r"(?m)^version: 1\.2\.0$", text)
+    assert re.search(r"(?m)^version: 1\.2\.1$", text)
     assert re.search(r"(?m)^provides_hooks:\s*\n\s*- pre_llm_call\s*$", text)
 
 
@@ -492,8 +577,9 @@ def test_package_relative_import_also_supported(tree):
                 del sys.modules[name]
 
 
-@pytest.mark.parametrize("message", ["unknown/sample-repo", "/owner/sample-repo", "~/projects/sample-repo"])
-def test_non_candidate_in_earlier_history_does_not_silence(tree, message):
+@pytest.mark.parametrize("message", ["unknown/sample-repo", "/owner/sample-repo",
+                                     "~/projects/sample-repo", "sample-repo", "owner/sample-repo"])
+def test_earlier_text_without_a_shown_hint_does_not_silence(tree, message):
     tree.repo()
     assert tree.hint(history=[{"role": "user", "content": message},
                               {"role": "user", "content": "sample-repo"}]) is not None

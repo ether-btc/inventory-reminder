@@ -1,5 +1,5 @@
 name: inventory-reminder
-version: 1.2.0
+version: 1.2.1
 description: "Live, evidence-backed inventory of this host — repos, skills, MCP servers, CLIs, chat-model providers, plugins, cron jobs, profiles, models and services. Ask 'do I already have X?' and get the cached ground truth instead of a guess."
 author: ether-btc
 provides_tools:
