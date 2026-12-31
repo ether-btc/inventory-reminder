@@ -10,7 +10,7 @@ from pathlib import Path
 _HEADER = "From this host's inventory (names found in the message; not a complete list of what is here):"
 _WORD = r"[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9]"
 _TOKEN = re.compile(_WORD)
-_PAIR = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*)/(" + _WORD + ")")
+_PAIR = re.compile(r"(?<![A-Za-z0-9._-])([A-Za-z0-9][A-Za-z0-9._-]*)/(" + _WORD + ")")
 _PATH_CHAR = r"A-Za-z0-9/._~\\-"
 
 
@@ -140,14 +140,16 @@ def _line(norm, name, entries, hermes, home, repos_json):
     for path in _folders(hermes / "profiles", pattern):
         add_path("bot profile", path)
     repos = [(kind, value) for kind, value in entries if kind in ("repo", "foreign repo")]
-    clones = {}
+    clones, unchecked = {}, set()
     for kind, repo in repos:
-        local_paths = repo.get("local_paths", [])
-        for relative in local_paths if isinstance(local_paths, list) else []:
-            if not _safe(relative) or Path(relative).is_absolute() or ".." in relative:
+        local_paths = repo.get("local_paths") or []
+        for relative in local_paths if isinstance(local_paths, list) else [None]:
+            if (not _safe(relative) or Path(relative).is_absolute() or ".." in relative
+                    or not _safe(str(home / relative))):
+                unchecked.add(repo["repo"])
                 continue
             path = home / relative
-            if _safe(str(path)) and (path / ".git").exists():
+            if (path / ".git").exists():
                 owners = clones.setdefault(path, [])
                 if repo["repo"] not in owners:
                     owners.append(repo["repo"])
@@ -160,7 +162,9 @@ def _line(norm, name, entries, hermes, home, repos_json):
             if kind == "foreign repo":
                 continue
             archived = " (archived)" if repo.get("archived") is True else ""
-            if repo.get("local_paths"):
+            if repo["repo"] in unchecked:
+                detail = "a clone is recorded at a path not shown here"
+            elif repo.get("local_paths"):
                 detail = "its recorded clone is gone"
             else:
                 date = datetime.fromtimestamp(repos_json.stat().st_mtime).date()

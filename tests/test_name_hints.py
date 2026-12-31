@@ -616,7 +616,7 @@ def test_schedule_and_status_allowlists(tree):
     probe = subprocess.run(
         [sys.executable, "-B", "-c",
          "import name_hints; print(name_hints._cron({'enabled': True, "
-         "'schedule_display': '1' * 59 + 'x'}))"],
+         "'schedule_display': '1' * 58 + 'x'}))"],
         cwd=ROOT / "scripts", capture_output=True, text=True, timeout=2)
     assert probe.returncode == 0
     assert probe.stdout.strip() == "cron job, on"
@@ -679,3 +679,24 @@ def test_normalized_cron_match_shows_real_name_only_when_different(tree):
     tree.jobs([{"name": "night-sync", "enabled": True}])
     assert tree.hint("night_sync").endswith("- night_sync: cron job night-sync, on")
     assert tree.hint("NIGHT-SYNC").endswith("- NIGHT-SYNC: cron job, on")
+
+
+@pytest.mark.parametrize("path", ["My Projects/sample-repo", "../elsewhere", "/abs/sample-repo", 7])
+def test_clone_path_that_cannot_be_checked_is_not_called_gone(tree, path):
+    if path == "My Projects/sample-repo":
+        tree.put(tree.home / path / ".git")
+    tree.repo(archived=True, local_paths=["missing", path])
+    assert tree.hint().endswith(
+        "GitHub repo owner/sample-repo (archived), a clone is recorded at a path not shown here")
+
+
+def test_malformed_local_paths_is_not_called_gone(tree):
+    tree.repo(local_paths="projects/sample-repo")
+    assert "gone" not in tree.hint()
+
+
+def test_long_unbroken_message_is_fast():
+    start = time.perf_counter()
+    assert hints._candidates("a" * 8000) == []
+    assert hints._candidates("a-" * 4000) == []
+    assert time.perf_counter() - start < 0.1

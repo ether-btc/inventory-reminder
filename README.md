@@ -178,7 +178,8 @@ UNAVAILABLE marker where a probe broke.*
 - The MCP parser is a minimal line-scanner for the top-level `mcp_servers:`
   map of a Hermes `config.yaml` — other tooling configs need their own keys
   in the config file.
-- Services cover the system and the current user's units, and a failed user scan is reported, not counted as services gone.
+- Services cover the system and the current user's units (`scope` column in
+  `INVENTORY.md`), and a failed user scan is reported, not counted as services gone.
 - Service filtering is a name/description hint list, not "what should be
   running".
 - Model discovery is `*.gguf` under the configured dirs.
