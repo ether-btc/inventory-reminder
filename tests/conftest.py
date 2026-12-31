@@ -54,6 +54,13 @@ def fake_home(tmp_path: Path) -> Path:
     venv_bin.mkdir(parents=True)
     (venv_bin / "hermes").write_text("#!/bin/sh\nexit 0\n")
     (venv_bin / "hermes").chmod(0o755)
+
+    # The scanner looks in <home>/.local/bin first: fixed services, because the real ones
+    # can change between two scans.
+    systemctl = home / ".local" / "bin" / "systemctl"
+    systemctl.parent.mkdir(parents=True)
+    systemctl.write_text("#!/bin/sh\necho 'demo.service loaded active running Demo unit'\n")
+    systemctl.chmod(0o755)
     return home
 
 

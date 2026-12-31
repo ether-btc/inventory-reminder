@@ -56,6 +56,11 @@ def _load_run(cfg, fake_home) -> dict:
     return _load(fake_home / ".hermes")
 
 
+def test_services_come_from_the_fixture_not_the_test_machine(cfg, fake_home):
+    services = _load_run(cfg, fake_home)["services"]
+    assert (services["running_total"], services["user_running_total"]) == (1, 1)
+
+
 def test_deterministic_reruns(cfg, fake_home):
     """Two --write runs: byte-identical except generated_at (JSON) / header line (MD)."""
     hermes = fake_home / ".hermes"
